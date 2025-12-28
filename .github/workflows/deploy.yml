@@ -1,0 +1,196 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches:
+      - "main"
+  workflow_dispatch:
+
+# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
+# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cp-library
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: cp-library/.python-version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install the project
+        run: uv sync
+
+      - name: Run oj-resolve
+        run: |
+          uv run competitive-verifier oj-resolve \
+            --config .competitive-verifier/remote.toml \
+            > competitive-verifier-result/verify_files.json
+
+      - name: Upload verify_files.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-files-json
+          path: cp-library/competitive-verifier-result/verify_files.json
+
+  verify:
+    needs: [setup]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cp-library
+    env:
+      SPLIT_SIZE: "20"
+    strategy:
+      matrix:
+        index: ["00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: cp-library/.python-version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install the project
+        run: uv sync
+
+      - name: Download verify_files.json artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: verify-files-json
+          path: cp-library/competitive-verifier-result/
+
+      - name: Run verify
+        run: |
+          uv run competitive-verifier verify \
+            --verify-json competitive-verifier-result/verify_files.json \
+            --output result.json \
+            --split ${{ env.SPLIT_SIZE }} \
+            --split-index ${{ matrix.index }} \
+            --timeout 1800
+        env:
+          YUKICODER_TOKEN: ${{ secrets.YUKICODER_TOKEN }}
+
+      - name: Upload result.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Result-${{ matrix.index }}
+          path: cp-library/result.json
+
+  build-data:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cp-library
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: cp-library/.python-version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install the project
+        run: uv sync
+
+      - name: Download verify_files.json artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: verify-files-json
+          path: cp-library/competitive-verifier-result/
+
+      - name: Download result.json artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Result-*
+          path: cp-library/.artifacts/
+
+      - name: Merge verification results
+        run: |
+          uv run competitive-verifier merge-result .artifacts/Result-*/result.json > competitive-verifier-result/result.json
+
+      - name: Generate library data
+        run: uv run python scripts/generate_data.py
+        env:
+          YUKICODER_TOKEN: ${{ secrets.YUKICODER_TOKEN }}
+
+      - name: Upload data artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: library-data
+          path: library-viewer/public/library-data.json
+
+  deploy-pages:
+    needs: build-data
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: library-viewer
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Download data artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: library-data
+          path: library-viewer/public/
+
+      - name: Install library viewer dependencies
+        run: bun install
+
+      - name: Set REPOSITORY_NAME
+        run: echo "REPOSITORY_NAME=$(echo ${{ github.repository }} | cut -d'/' -f2)" >> $GITHUB_ENV
+
+      - name: Build Next.js app
+        run: bun run build
+        env:
+          GITHUB_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          GITHUB_MAIN_BRANCH: "main"
+          REPOSITORY_NAME: ${{ env.REPOSITORY_NAME }}
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: library-viewer/out
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
