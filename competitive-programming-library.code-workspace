@@ -1,0 +1,20 @@
+{
+  "folders": [
+    {
+      "path": "."
+    },
+    {
+      "path": "cp-library"
+    },
+    {
+      "path": "library-viewer"
+    }
+  ],
+  "settings": {
+    "files.autoSave": "afterDelay",
+    "files.eol": "\n",
+    "files.associations": {
+      "*.css": "tailwindcss"
+    }
+  }
+}
